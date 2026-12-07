@@ -1,0 +1,103 @@
+name: Release Android CLI
+
+on:
+  push:
+    branches:
+      - 'android-release/v*-android.*'
+    tags:
+      - 'v*-android.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-cli-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Android ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, compiler: aarch64-linux-android23 }
+          - { arch: arm, compiler: armv7a-linux-androideabi23 }
+          - { arch: amd64, compiler: x86_64-linux-android23 }
+          - { arch: '386', compiler: i686-linux-android23 }
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.4'
+      - name: Test network-state parsing and rules
+        if: matrix.arch == 'arm64'
+        run: go test -race ./common/settings ./route ./route/rule
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        id: ndk
+        with:
+          ndk-version: r28
+      - name: Build and package
+        env:
+          GOOS: android
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '1'
+          NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
+          NDK_COMPILER: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME##*/}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?-android\.[0-9]+$ ]]; then
+            echo "Invalid Android release tag: $tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          export CC="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/$NDK_COMPILER-clang"
+          export CXX="${CC}++"
+          name="sing-box-$version-android-$GOARCH"
+          mkdir -p "dist/$name"
+          go build -trimpath -tags "$(cat release/DEFAULT_BUILD_TAGS_OTHERS)" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=$version $(cat release/LDFLAGS) -s -w -buildid=" \
+            -o "dist/$name/sing-box" ./cmd/sing-box
+          cp LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish Android prerelease
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: android-*
+          merge-multiple: true
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME##*/}"
+          cd dist
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          Android command-line builds based on upstream sing-box v1.15.0-alpha.16.
+
+          Adds Wi-Fi SSID and BSSID rules and Android default-network type rules for the standalone root process. The core reads Android's connectivity service and uses its active default network, or the configured default interface if one is set. Use `network_type` for `wifi`, `cellular`, `ethernet` or `other`.
+
+          These archives contain the `sing-box` executable for a root proxy such as BoxProxy. The arm64 archive is for ARM64 phones. The process needs permission to read the Android connectivity service.
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" --title "${tag#v}" \
+            --prerelease --notes-file release-notes.md -- *.tar.gz SHA256SUMS

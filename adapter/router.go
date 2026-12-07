@@ -135,6 +135,7 @@ type DNSRuleSetUpdateValidator interface {
 type RuleSetMetadata struct {
 	ContainsProcessRule      bool
 	ContainsWIFIRule         bool
+	ContainsNetworkTypeRule  bool
 	ContainsIPCIDRRule       bool
 	ContainsDNSQueryTypeRule bool
 	// ContainsNonIPCIDRRule signals that the rule-set carries at least one sub-rule

@@ -58,6 +58,7 @@ type NetworkManager struct {
 	needWIFIState           bool
 	wifiMonitor             settings.WIFIMonitor
 	wifiState               adapter.WIFIState
+	androidNetwork          *androidNetworkMonitor
 	networkEnvironment      uint64
 	stateAccess             sync.RWMutex
 	environmentUpdateAccess sync.Mutex
@@ -112,6 +113,13 @@ func NewNetworkManager(ctx context.Context, logger logger.ContextLogger, options
 		inbound:           service.FromContext[adapter.InboundManager](ctx),
 		outbound:          service.FromContext[adapter.OutboundManager](ctx),
 		needWIFIState:     hasRule(options.Rules, isWIFIRule) || hasDNSRule(dnsOptions.Rules, isWIFIDNSRule),
+	}
+	if C.IsAndroid && nm.platformInterface == nil {
+		nm.androidNetwork = new(androidNetworkMonitor)
+		nm.androidNetwork.refresh = make(chan struct{}, 1)
+		nm.androidNetwork.enabled.Store(nm.needWIFIState ||
+			hasRule(options.Rules, func(rule option.DefaultRule) bool { return len(rule.NetworkType) > 0 }) ||
+			hasDNSRule(dnsOptions.Rules, func(rule option.DefaultDNSRule) bool { return len(rule.NetworkType) > 0 }))
 	}
 	if options.DefaultNetworkStrategy != nil {
 		if options.DefaultInterface != "" {
@@ -217,7 +225,9 @@ func (r *NetworkManager) Start(stage adapter.StartStage, scope *adapter.Scope) e
 			}
 		}
 	case adapter.StartStatePostStart:
-		if r.needWIFIState && !(r.platformInterface != nil && r.platformInterface.UsePlatformWIFIMonitor()) {
+		if r.androidNetwork != nil {
+			r.startAndroidNetworkMonitor(scope)
+		} else if r.needWIFIState && !(r.platformInterface != nil && r.platformInterface.UsePlatformWIFIMonitor()) {
 			wifiMonitor, err := settings.NewWIFIMonitor(r.onWIFIStateChanged)
 			if err != nil {
 				if err != os.ErrInvalid {
@@ -269,7 +279,10 @@ func (r *NetworkManager) Initialize(ruleSets []adapter.RuleSet) {
 		metadata := ruleSet.Metadata()
 		if metadata.ContainsWIFIRule {
 			r.needWIFIState = true
-			break
+		}
+		if r.androidNetwork != nil {
+			r.androidNetwork.enableForRuleSet(ruleSet)
+			ruleSet.RegisterCallback(r.androidNetwork.enableForRuleSet)
 		}
 	}
 }
@@ -338,6 +351,21 @@ func (r *NetworkManager) DefaultNetworkInterface() *adapter.NetworkInterface {
 		iif = r.bindInterface.Load()
 	} else if r.interfaceMonitor != nil {
 		iif = r.interfaceMonitor.DefaultInterface()
+	}
+	if r.androidNetwork != nil {
+		state := r.androidNetwork.state.Load()
+		if state.InterfaceName != "" {
+			if iif == nil || iif.Name != state.InterfaceName {
+				iif, _ = r.interfaceFinder.ByName(state.InterfaceName)
+			}
+			if iif != nil {
+				return &adapter.NetworkInterface{Interface: *iif, Type: state.Type}
+			}
+		}
+		if iif != nil {
+			return &adapter.NetworkInterface{Interface: *iif, Type: C.InterfaceTypeUnknown}
+		}
+		return nil
 	}
 	if iif == nil {
 		return nil
@@ -553,6 +581,9 @@ func (r *NetworkManager) ReleaseMemory(ctx context.Context) {
 }
 
 func (r *NetworkManager) notifyInterfaceUpdate(_ *control.Interface, _ int) {
+	if r.androidNetwork != nil {
+		r.androidNetwork.requestRefresh()
+	}
 	r.interfaceUpdateAccess.Lock()
 	defer r.interfaceUpdateAccess.Unlock()
 	r.networkResetPending = true
@@ -575,6 +606,9 @@ func (r *NetworkManager) notifyBindInterfaceUpdate(interfaces []control.Interfac
 		return
 	}
 	r.bindInterface.Store(bindInterface)
+	if r.androidNetwork != nil {
+		r.androidNetwork.requestRefresh()
+	}
 	r.networkResetPending = true
 	if r.startedCtx != nil {
 		r.dispatchInterfaceUpdateLocked()

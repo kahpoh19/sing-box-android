@@ -14,6 +14,7 @@ const (
 	InterfaceTypeCellular
 	InterfaceTypeEthernet
 	InterfaceTypeOther
+	InterfaceTypeUnknown InterfaceType = 255
 )
 
 var (

@@ -89,6 +89,7 @@ func buildRuleSetMetadata(headlessRules []option.HeadlessRule) adapter.RuleSetMe
 	return adapter.RuleSetMetadata{
 		ContainsProcessRule:      HasHeadlessRule(headlessRules, isProcessHeadlessRule),
 		ContainsWIFIRule:         HasHeadlessRule(headlessRules, isWIFIHeadlessRule),
+		ContainsNetworkTypeRule:  HasHeadlessRule(headlessRules, func(rule option.DefaultHeadlessRule) bool { return len(rule.NetworkType) > 0 }),
 		ContainsIPCIDRRule:       HasHeadlessRule(headlessRules, isIPCIDRHeadlessRule),
 		ContainsDNSQueryTypeRule: HasHeadlessRule(headlessRules, isDNSQueryTypeHeadlessRule),
 		ContainsNonIPCIDRRule:    HasHeadlessRule(headlessRules, isNonIPCIDRHeadlessRule),
